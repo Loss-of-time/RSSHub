@@ -175,7 +175,6 @@ function toItem(post: DanbooruPost): DataItem {
         media: image
             ? {
                   content: { url: image },
-                  thumbnail: { url: post.preview_file_url || image },
               }
             : undefined,
     };
