@@ -5,6 +5,7 @@ import { jsxRenderer } from 'hono/jsx-renderer';
 import { trimTrailingSlash } from 'hono/trailing-slash';
 
 import api from '@/api';
+import { DANBOORU_IMAGE_PREFIX, danbooruImageHandler } from '@/danbooru-image';
 import { errorHandler, notFoundHandler } from '@/errors';
 import accessControl from '@/middleware/access-control';
 import antiHotlink from '@/middleware/anti-hotlink';
@@ -25,6 +26,10 @@ process.on('uncaughtException', (e) => {
 });
 
 const app = new Hono();
+
+// 必须在 template 中间件之前注册：这个路由自己返回二进制 Response，
+// 一旦被 template 包住就会被改写成渲染出来的 RSS。
+app.get(`${DANBOORU_IMAGE_PREFIX}/*`, danbooruImageHandler);
 
 app.use(contextStorage());
 app.use(trimTrailingSlash());

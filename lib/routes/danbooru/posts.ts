@@ -15,6 +15,23 @@ const API_URL = `${BASE_URL}/posts.json`;
 const USER_AGENT = 'RSSHub/1.0 (+http://github.com/DIYgod/RSSHub; like FeedFetcher-Google)';
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 200;
+// cdn.donmai.us 要求请求带 Referer，否则 403；阅读器默认整页 no-referrer，
+// 所以图片统一走 RSSHub 自己的 /danbooru/img 代理（服务端补 Referer 取图）。
+const IMAGE_PROXY_PATH = '/danbooru/img';
+
+// 默认用当前请求的域名拼绝对地址（反向代理需透传 Host / X-Forwarded-Proto），
+// 特殊部署可以用 DANBOORU_IMAGE_PROXY 显式覆盖。
+function imageProxyBase(ctx: Context): string {
+    const override = process.env.DANBOORU_IMAGE_PROXY;
+    if (override) {
+        return override.replace(/\/+$/, '');
+    }
+    const requested = new URL(ctx.req.url);
+    const proto = ctx.req.header('x-forwarded-proto')?.split(',')[0]?.trim() || requested.protocol.replace(/:$/, '');
+    const host = ctx.req.header('x-forwarded-host')?.split(',')[0]?.trim() || requested.host;
+    return `${proto}://${host}${IMAGE_PROXY_PATH}`;
+}
+
 const FIELDS = [
     'id',
     'created_at',
@@ -106,7 +123,9 @@ export const route: Route = {
 
 - \`limit\`：返回条数，默认 20，可选 1 \\~ 200
 
-图片使用最长边约 1280 的 sample 版本；视频（mp4/webm）和动图（ugoira）只显示封面帧，点击图片到 Danbooru 原帖查看。`,
+图片使用最长边约 1280 的 sample 版本；视频（mp4/webm）和动图（ugoira）只显示封面帧，点击图片到 Danbooru 原帖查看。
+
+图片经本实例的 \`/danbooru/img\` 代理输出（服务端补上 Referer 再取图），所以阅读器设成 \`no-referrer\` 也能正常显示。`,
     handler,
 };
 
@@ -145,6 +164,8 @@ async function handler(ctx: Context) {
     const posts: DanbooruPost[] = Array.isArray(response.data) ? response.data : [];
     const query = tags ? `?tags=${encodeURIComponent(tags)}` : '';
 
+    const proxyBase = imageProxyBase(ctx);
+
     return {
         title: tags ? `Danbooru - ${tags}` : 'Danbooru - latest posts',
         link: `${BASE_URL}/posts${query}`,
@@ -152,13 +173,13 @@ async function handler(ctx: Context) {
         icon: `${BASE_URL}/favicon.ico`,
         logo: `${BASE_URL}/favicon.ico`,
         allowEmpty: true,
-        item: posts.map((post) => toItem(post)),
+        item: posts.map((post) => toItem(post, proxyBase)),
     };
 }
 
-function toItem(post: DanbooruPost): DataItem {
+function toItem(post: DanbooruPost, proxyBase: string): DataItem {
     const link = `${BASE_URL}/posts/${post.id}`;
-    const image = imageUrl(post);
+    const image = proxiedImageUrl(imageUrl(post), proxyBase);
     const artists = splitTags(post.tag_string_artist);
 
     return {
@@ -202,6 +223,21 @@ function imageUrl(post: DanbooruPost): string | undefined {
         return post.large_file_url || post.file_url || pickVariant(post, 'sample') || post.preview_file_url || undefined;
     }
     return pickVariant(post, '720x720') || pickVariant(post, '360x360') || post.preview_file_url || undefined;
+}
+
+function proxiedImageUrl(url: string | undefined, proxyBase: string): string | undefined {
+    if (!url) {
+        return undefined;
+    }
+    try {
+        const parsed = new URL(url);
+        if (parsed.hostname !== 'cdn.donmai.us') {
+            return url;
+        }
+        return `${proxyBase}${parsed.pathname}${parsed.search}`;
+    } catch {
+        return url;
+    }
 }
 
 function itemTitle(post: DanbooruPost): string {
