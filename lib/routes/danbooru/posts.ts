@@ -15,6 +15,7 @@ const API_URL = `${BASE_URL}/posts.json`;
 const USER_AGENT = 'RSSHub/1.0 (+http://github.com/DIYgod/RSSHub; like FeedFetcher-Google)';
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 200;
+const DEFAULT_QUALITY = 'original';
 // cdn.donmai.us 要求请求带 Referer，否则 403；阅读器默认整页 no-referrer，
 // 所以图片统一走 RSSHub 自己的 /danbooru/img 代理（服务端补 Referer 取图）。
 const IMAGE_PROXY_PATH = '/danbooru/img';
@@ -89,6 +90,8 @@ interface DanbooruPost {
     } | null;
 }
 
+type ImageQuality = 'original' | 'sample';
+
 export const route: Route = {
     path: '/posts/:tags?',
     categories: ['anime'],
@@ -96,6 +99,7 @@ export const route: Route = {
     example: '/danbooru/posts/yuri',
     parameters: {
         tags: '标签，多个标签用空格分隔（URL 里写作 `%20` 或 `+`）；Danbooru 匿名 API 一次最多只能搜 2 个标签',
+        img: '图片质量：`original`（默认，原图）或 `sample`（最长边约 1280 的缩略图，省流量）',
     },
     features: {
         requireConfig: false,
@@ -118,12 +122,14 @@ export const route: Route = {
 - 单标签：\`/danbooru/posts/yuri\`
 - 两个标签：\`/danbooru/posts/yuri%20rating:general\`（yuri + 仅全年龄；不传分级则和 Danbooru 默认一样包含所有分级）
 - 按热度 / 门槛筛选：\`/danbooru/posts/yuri%20score:>=100\`
+- 改用缩略图省流量：\`/danbooru/posts/yuri?img=sample\`
 
 **可选的 URL 参数**
 
 - \`limit\`：返回条数，默认 20，可选 1 \\~ 200
+- \`img\`：\`original\`（默认，原图 \`file_url\`）或 \`sample\`（最长边约 1280 的缩略图）
 
-图片使用最长边约 1280 的 sample 版本；视频（mp4/webm）和动图（ugoira）只显示封面帧，点击图片到 Danbooru 原帖查看。
+图片默认输出原图；视频（mp4/webm）和动图（ugoira）只显示 720×720 封面帧，点击图片到 Danbooru 原帖查看。
 
 图片经本实例的 \`/danbooru/img\` 代理输出（服务端补上 Referer 再取图），所以阅读器设成 \`no-referrer\` 也能正常显示。`,
     handler,
@@ -132,6 +138,7 @@ export const route: Route = {
 async function handler(ctx: Context) {
     const tags = (ctx.req.param('tags') ?? '').trim().replaceAll('+', ' ');
     const limit = Math.min(getRouteLimit(ctx, DEFAULT_LIMIT), MAX_LIMIT);
+    const quality: ImageQuality = ctx.req.query('img') === 'sample' ? 'sample' : DEFAULT_QUALITY;
 
     let response;
     try {
@@ -173,13 +180,13 @@ async function handler(ctx: Context) {
         icon: `${BASE_URL}/favicon.ico`,
         logo: `${BASE_URL}/favicon.ico`,
         allowEmpty: true,
-        item: posts.map((post) => toItem(post, proxyBase)),
+        item: posts.map((post) => toItem(post, quality, proxyBase)),
     };
 }
 
-function toItem(post: DanbooruPost, proxyBase: string): DataItem {
+function toItem(post: DanbooruPost, quality: ImageQuality, proxyBase: string): DataItem {
     const link = `${BASE_URL}/posts/${post.id}`;
-    const image = proxiedImageUrl(imageUrl(post), proxyBase);
+    const image = proxiedImageUrl(imageUrl(post, quality), proxyBase);
     const artists = splitTags(post.tag_string_artist);
 
     return {
@@ -218,8 +225,11 @@ function pickVariant(post: DanbooruPost, type: string): string | undefined {
     return post.media_asset?.variants?.find((variant) => variant.type === type && IMAGE_EXTENSIONS.has(variant.file_ext))?.url;
 }
 
-function imageUrl(post: DanbooruPost): string | undefined {
+function imageUrl(post: DanbooruPost, quality: ImageQuality): string | undefined {
     if (!isVideoPost(post)) {
+        if (quality === 'original') {
+            return post.file_url || post.large_file_url || pickVariant(post, 'sample') || post.preview_file_url || undefined;
+        }
         return post.large_file_url || post.file_url || pickVariant(post, 'sample') || post.preview_file_url || undefined;
     }
     return pickVariant(post, '720x720') || pickVariant(post, '360x360') || post.preview_file_url || undefined;
